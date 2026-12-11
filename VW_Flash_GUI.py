@@ -1068,7 +1068,10 @@ class FlashPanel(wx.Panel):
                 kwargs["flasher_progress"],
             )
         else:
-            wx.CallAfter(self.threaded_callback, kwargs["logger_status"], "0", 0)
+            status = "0"
+            if "frame_rate" in kwargs:
+                status = "%.1f Hz" % kwargs["frame_rate"]
+            wx.CallAfter(self.threaded_callback, kwargs["logger_status"], status, 0)
 
     def prepare_file(self, selected_file, output_dir):
         should_patch_cboot = False

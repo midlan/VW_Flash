@@ -70,6 +70,11 @@ class hsl_logger:
         self.isLogging = False
         self.isPIDTriggered = False
         self.isKeyTriggered = False
+        # frame rate: frames written per second, measured over windows of >= 1 s
+        self.frameCount = 0
+        self.frameRate = 0.0
+        self.rateCount = 0
+        self.rateTime = time.time()
         self.logTrigger = ""
         self.calcHP = 0
         self.gearRatios = [2.92, 1.79, 1.14, 0.78, 0.58, 0.46, 0.0]
@@ -506,12 +511,23 @@ class hsl_logger:
 
             if self.callbackFunction:
                 self.callbackFunction(
-                    logger_status="Logger Running", dataStream=self.dataStream
+                    logger_status="Logger Running",
+                    dataStream=self.dataStream,
+                    frame_rate=self.updateFrameRate(),
                 )
 
             time.sleep(0.2)
 
         del logging.Logger.manager.loggerDict["SimosHSL"]
+
+    def updateFrameRate(self, now=None):
+        now = time.time() if now is None else now
+        elapsed = now - self.rateTime
+        if elapsed >= 1.0:
+            self.frameRate = (self.frameCount - self.rateCount) / elapsed
+            self.rateCount = self.frameCount
+            self.rateTime = now
+        return self.frameRate
 
     def checkKeyboard(self):
         self.activityLogger.info(
@@ -667,6 +683,7 @@ class hsl_logger:
             row += self.dsgRow()
         self.dataStream = self.dataStreamBuffer
         self.dataRow = row
+        self.frameCount += 1
 
         if self.isLogging:
             if self.logFile is None:
