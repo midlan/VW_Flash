@@ -19,7 +19,7 @@ class USBISOTPConnection(BaseConnection):
         name=None,
         dq3xx_hack=False,
         *args,
-        **kwargs
+        **kwargs,
     ):
 
         BaseConnection.__init__(self, name)
@@ -46,6 +46,9 @@ class USBISOTPConnection(BaseConnection):
         self.rxqueue = queue.Queue()
         self.exit_requested = False
         self.opened = False
+        # Extra ISO-TP channels sharing this serial link (rxid -> queue), see open_channel()
+        self.channel_queues = {}
+        self.write_lock = threading.Lock()
 
     def set_device_value(self, value_id, payload):
         cmd = bytes([value_id + 0x80])
@@ -53,7 +56,7 @@ class USBISOTPConnection(BaseConnection):
 
     def send_command_packet(self, cmd, payload):
         cmd_payload = (
-            b"\xF1"
+            b"\xf1"
             + cmd
             + self.rxid.to_bytes(2, "little")
             + self.txid.to_bytes(2, "little")
@@ -61,7 +64,8 @@ class USBISOTPConnection(BaseConnection):
             + payload
         )
         self.logger.debug("Sending a command packet: " + cmd_payload.hex())
-        self.serial.write(cmd_payload)
+        with self.write_lock:
+            self.serial.write(cmd_payload)
 
     def rxthread_task(self):
         self.logger.debug("Started receive queue...")
@@ -87,6 +91,8 @@ class USBISOTPConnection(BaseConnection):
                 self.logger.debug("Read data : " + str(data))
                 if data is not None and packet_sender == self.rxid:
                     self.rxqueue.put(data)
+                elif data is not None and packet_sender in self.channel_queues:
+                    self.channel_queues[packet_sender].put(data)
             except Exception:
                 self.logger.info("Exiting USB-ISOTP thread")
                 self.exit_requested = True
@@ -146,7 +152,7 @@ class USBISOTPConnection(BaseConnection):
         self.logger.debug("RXID: " + str(self.rxid.to_bytes(2, "little")))
 
         header = (
-            b"\xF1\x00"
+            b"\xf1\x00"
             + self.rxid.to_bytes(2, "little")
             + self.txid.to_bytes(2, "little")
             + len(payload).to_bytes(2, "little")
@@ -154,7 +160,8 @@ class USBISOTPConnection(BaseConnection):
 
         self.logger.debug(header)
         payload = header + payload
-        self.serial.write(payload)
+        with self.write_lock:
+            self.serial.write(payload)
 
     def specific_wait_frame(self, timeout=None):
         timeout = 10
@@ -172,3 +179,78 @@ class USBISOTPConnection(BaseConnection):
 
     def empty_rxqueue(self):
         self.rxqueue.empty()
+
+
+class USBISOTPChannel(BaseConnection):
+    """A second ISO-TP partner (other rxid/txid) on an open USBISOTPConnection.
+
+    The bridge's packet header carries the CAN IDs of every request and reply, so one
+    serial link can serve several control units; the parent's receive thread hands each
+    reply to the queue of its sender. Used by the logger to poll ECU and TCU together.
+    """
+
+    def __init__(self, parent, rxid, txid, tx_stmin=None, name=None):
+        BaseConnection.__init__(self, name)
+        self.parent = parent
+        self.rxid = rxid
+        self.txid = txid
+        self.tx_stmin = tx_stmin
+        self.rxqueue = queue.Queue()
+        self.opened = False
+
+    def open(self):
+        if not self.parent.is_open():
+            raise RuntimeError("USB-ISOTP parent connection is not open")
+        if self.rxid == self.parent.rxid:
+            raise ValueError("Channel rxid equals the parent connection's rxid")
+        self.parent.channel_queues[self.rxid] = self.rxqueue
+        if self.tx_stmin is not None:
+            cmd_payload = (
+                b"\xf1\x81"
+                + self.rxid.to_bytes(2, "little")
+                + self.txid.to_bytes(2, "little")
+                + (2).to_bytes(2, "little")
+                + self.tx_stmin.to_bytes(2, "little")
+            )
+            with self.parent.write_lock:
+                self.parent.serial.write(cmd_payload)
+        self.opened = True
+        return self
+
+    def close(self):
+        self.parent.channel_queues.pop(self.rxid, None)
+        self.opened = False
+
+    def is_open(self):
+        return self.opened and self.parent.is_open()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, type, value, traceback):
+        self.close()
+
+    def specific_send(self, payload):
+        header = (
+            b"\xf1\x00"
+            + self.rxid.to_bytes(2, "little")
+            + self.txid.to_bytes(2, "little")
+            + len(payload).to_bytes(2, "little")
+        )
+        with self.parent.write_lock:
+            self.parent.serial.write(header + payload)
+
+    def specific_wait_frame(self, timeout=None):
+        if not self.opened:
+            raise RuntimeError("USB-ISOTP channel is not open")
+        try:
+            return self.rxqueue.get(block=True, timeout=timeout if timeout else 2)
+        except queue.Empty:
+            raise TimeoutException(
+                "Did not receive frame from 0x%03X in time (timeout=%s sec)"
+                % (self.rxid, timeout)
+            )
+
+    def empty_rxqueue(self):
+        while not self.rxqueue.empty():
+            self.rxqueue.get_nowait()

@@ -23,3 +23,9 @@ Mode22:
 Mode3E:
     fps: 50
     param_file: csv/parameters_3e_S50.csv
+
+# Gearbox (DQ250 MQB F49M, 0D9300012 4908/4940) high-speed logging, needs the
+# BinToolz "DQ250 HSL - F49M" patch in the TCU and the USBISOTP or SocketCAN interface.
+# The gearbox columns are added to the engine log. See docs/dsg_hsl.md.
+#ModeDSG:
+#    param_file: csv/parameters_dsg_F49.csv

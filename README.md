@@ -67,7 +67,7 @@ Pull Requests are welcome and appreciated. I will review them as I have time. Co
 
 [TC1791_CAN_BSL](https://github.com/bri3d/TC1791_CAN_BSL) and [Simos18_SBOOT](https://github.com/bri3d/Simos18_SBOOT) together form a complete "bench flashing" toolchain, including a password recovery exploit in SBOOT and a bootstrap loader with the ability to read/write/erase Flash.
 
-[simos_hsl.py](https://github.com/joeFischetti/SimosHighSpeedLogger) , brought to you by `Joedubs`, provides a high-speed logger with support for various backends ($23 ReadMemoryByAddress, $2C DynamicallyDefineLocalIdentifier, and a proprietary $3E patch used by an aftermarket tool). All of these backends require application software patches. 
+[simos_hsl.py](https://github.com/joeFischetti/SimosHighSpeedLogger) , brought to you by `Joedubs`, provides a high-speed logger with support for various backends ($23 ReadMemoryByAddress, $2C DynamicallyDefineLocalIdentifier, and a proprietary $3E patch used by an aftermarket tool). All of these backends require application software patches. The logger can also poll a DQ250 MQB gearbox (F49M) through the BinToolz `DQ250 HSL` patch and add its values to the engine log, see [docs/dsg_hsl.md](docs/dsg_hsl.md). 
 
 [sa2-seed-key](https://github.com/bri3d/sa2_seed_key) provides an implementation of the "SA2" Programming Session Seed/Key algorithm for VW Auto Group vehicles. The SA2 script can be found in the ODX flash container for the vehicle. The bytecode from the SA2 script is executed against the Security Access Seed to generate the Security Access Key. This script has been tested against a range of SA2 bytecodes and should be quite robust.
 

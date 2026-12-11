@@ -4,6 +4,7 @@
 # which will help us calculate the time to stop WOT logging
 from datetime import datetime
 from .connections.connection_setup import connection_setup
+from .dsg_hsl import DsgHsl, DsgHslError, load_parameter_file
 
 # yaml is used to define the logged parameters, bytes is for byte stuff, and
 #  threading is so we can handle multiple threads (start the reader thread)
@@ -77,6 +78,15 @@ class hsl_logger:
         self.frontalArea = 2.4
         self.tireCircumference = 0.639 * PI
         self.curbWeight = 1500.0 * KG_TO_N
+        # gearbox (TCU) high-speed logging, see lib/dsg_hsl.py and ModeDSG in log_config.yaml
+        self.dsgEnabled = False
+        self.dsgParamFile = None
+        self.dsgTableAddress = None
+        self.dsgTxid = 0x7E1
+        self.dsgRxid = 0x7E9
+        self.dsgParams = []
+        self.dsg = None
+        self.dsgConn = None
 
         # Set up the activity logging
         self.logfile = self.filePath + "simos_hsl.log"
@@ -180,6 +190,23 @@ class hsl_logger:
                             self.gearRatios[0] = float(
                                 configuration["Calculate HP"][gearString]
                             )
+
+                if "ModeDSG" in configuration and configuration["ModeDSG"]:
+                    dsgConfig = configuration["ModeDSG"]
+                    self.dsgEnabled = bool(dsgConfig.get("enabled", True))
+                    self.dsgParamFile = dsgConfig.get("param_file")
+                    if "table_address" in dsgConfig:
+                        self.dsgTableAddress = int(str(dsgConfig["table_address"]), 0)
+                    if "txid" in dsgConfig:
+                        self.dsgTxid = int(str(dsgConfig["txid"]), 0)
+                    if "rxid" in dsgConfig:
+                        self.dsgRxid = int(str(dsgConfig["rxid"]), 0)
+                    self.activityLogger.debug(
+                        "  ModeDSG: enabled "
+                        + str(self.dsgEnabled)
+                        + ", parameter file "
+                        + str(self.dsgParamFile)
+                    )
 
                 logType = "Mode" + logType
                 if logType in configuration:
@@ -308,6 +335,36 @@ class hsl_logger:
             self.activityLogger.info("Parameter file not found")
             exit()
 
+        self.ecuParams = list(self.logParams.keys())
+
+        if self.dsgEnabled:
+            if not self.dsgParamFile:
+                self.activityLogger.critical("ModeDSG: no param_file given")
+                exit()
+            dsgFile = self.filePath + self.dsgParamFile
+            self.activityLogger.info("DSG parameter file: " + dsgFile)
+            try:
+                self.dsgParams = load_parameter_file(dsgFile)
+            except Exception as e:
+                self.activityLogger.critical(
+                    "Error loading DSG parameter file: " + str(e)
+                )
+                exit()
+            for param in self.dsgParams:
+                param["Virtual"] = False
+                param["Module"] = "DSG"
+                self.logParams[pid_counter] = param
+                assignTo = param["Assign To"]
+                if assignTo != "" and all(
+                    ch == "_" or "a" <= ch <= "z" for ch in assignTo
+                ):
+                    self.assignments[assignTo] = pid_counter
+                    assignment_counter += 1
+                self.csvHeader += "," + param["Name"]
+                self.csvDivider += ",0"
+                pid_counter += 1
+            self.activityLogger.info("DSG PID count: " + str(len(self.dsgParams)))
+
         self.activityLogger.info("PID count: " + str(pid_counter))
         self.activityLogger.info("Assignment count: " + str(assignment_counter))
 
@@ -378,7 +435,7 @@ class hsl_logger:
                     hslPrefix = "3E02"
                 self.memoryOffset = 0xB001E700
                 paramList = ""
-                for parameter in self.logParams:
+                for parameter in self.ecuParams:
                     if not self.logParams[parameter]["Virtual"]:
                         paramList += "0"
                         paramList += str(self.logParams[parameter]["Length"])[0:1]
@@ -401,6 +458,9 @@ class hsl_logger:
                         "Failed to create 3E list: " + str(results.hex())
                     )
                     exit()
+
+            if self.dsgEnabled:
+                self.setupDSG()
 
         # start main polling thread
         try:
@@ -531,6 +591,9 @@ class hsl_logger:
                 if nextFrameTime < currentTime:
                     nextFrameTime = currentTime
 
+                if self.dsg is not None:
+                    self.pollDSG()
+
                 if self.mode == "22":
                     self.getParams22()
                 else:
@@ -598,6 +661,8 @@ class hsl_logger:
         print(outString)
 
     def writeCSV(self, row):
+        if self.dsgEnabled:
+            row += self.dsgRow()
         self.dataStream = self.dataStreamBuffer
         self.dataRow = row
 
@@ -620,6 +685,69 @@ class hsl_logger:
                     self.logFile.write(self.csvHeader + "\n")
             self.logFile.write(row + "\n")
             self.activityLogger.debug(row)
+
+    def openDSGConnection(self):
+        if self.interface.startswith("USBISOTP"):
+            from .connections.usb_isotp_connection import USBISOTPChannel
+
+            return USBISOTPChannel(
+                self.conn, rxid=self.dsgRxid, txid=self.dsgTxid, tx_stmin=350
+            ).open()
+        if self.interface.startswith("SocketCAN"):
+            conn = connection_setup(
+                self.interface,
+                txid=self.dsgTxid,
+                rxid=self.dsgRxid,
+                interface_path=self.interfacePath,
+            )
+            conn.open()
+            return conn
+        raise DsgHslError(
+            "gearbox logging needs the USBISOTP or SocketCAN interface, not "
+            + self.interface
+        )
+
+    def setupDSG(self):
+        try:
+            self.dsgConn = self.openDSGConnection()
+            self.dsg = DsgHsl(
+                self.dsgConn,
+                self.dsgParams,
+                table_address=self.dsgTableAddress,
+                logger=self.activityLogger,
+            )
+            self.dsg.setup()
+        except Exception as e:
+            self.activityLogger.critical("Gearbox HSL not started: " + str(e))
+            if self.callbackFunction:
+                self.callbackFunction(
+                    logger_status="Gearbox HSL not started: " + str(e)
+                )
+            self.dsg = None
+
+    def pollDSG(self):
+        try:
+            self.dsg.poll()
+        except Exception as e:
+            self.activityLogger.critical("Gearbox HSL stopped: " + str(e))
+            if self.callbackFunction:
+                self.callbackFunction(logger_status="Gearbox HSL stopped: " + str(e))
+            self.dsg.stop()
+            self.dsg = None
+            return
+        for parameter in range(len(self.ecuParams), len(self.logParams)):
+            self.setPIDValue(parameter, self.logParams[parameter]["Raw"])
+
+    def dsgRow(self):
+        row = ""
+        for parameter in range(len(self.ecuParams), len(self.logParams)):
+            value = str(self.logParams[parameter]["Value"]) if self.dsg else ""
+            self.dataStreamBuffer[parameter] = {
+                "Name": self.logParams[parameter]["Name"],
+                "Value": value,
+            }
+            row += "," + value
+        return row
 
     def getParamsHSL(self):
         loggerPrefix = "3e33"
@@ -647,7 +775,7 @@ class hsl_logger:
         #  the result
         results = results[2:]
         row = self.clearDataStream()
-        for parameter in self.logParams:
+        for parameter in self.ecuParams:
             if results == "":
                 break
 
@@ -686,7 +814,7 @@ class hsl_logger:
         self.writeCSV(row)
 
     def getParamAddress(self, address):
-        for parameter in self.logParams:
+        for parameter in self.ecuParams:
             if address == self.logParams[parameter]["Address"].lstrip("0x"):
                 return parameter
 
@@ -745,7 +873,7 @@ class hsl_logger:
 
         parameterPosition = 0
         parameterString = "22"
-        for parameter in self.logParams:
+        for parameter in self.ecuParams:
             if self.logParams[parameter]["Virtual"]:
                 self.setPIDValue(parameter, self.logParams[parameter]["Value"])
             else:
@@ -764,7 +892,7 @@ class hsl_logger:
 
         # fill stream and log with current values
         row = self.clearDataStream()
-        for parameter in self.logParams:
+        for parameter in self.ecuParams:
             self.dataStreamBuffer[parameter] = {
                 "Name": self.logParams[parameter]["Name"],
                 "Value": str(self.logParams[parameter]["Value"]),
