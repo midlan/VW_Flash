@@ -165,11 +165,14 @@ class FlashInfo:
 
 
 def internal_path(*path_parts) -> str:
-    __location__ = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    if sys.platform == "win32":
-        return os.path.join(__location__, *path_parts)
-    else:
-        return os.path.join(__location__, os.path.pardir, *path_parts)
+    # Frozen (PyInstaller) build: data/ and docs/ are bundled next to _MEIPASS on Windows
+    # and one level up elsewhere. Source checkout: they are top-level folders, one level
+    # above lib/, on every platform.
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass is not None and sys.platform == "win32":
+        return os.path.join(meipass, *path_parts)
+    __location__ = meipass or os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(__location__, os.path.pardir, *path_parts)
 
 
 data_records: List[DataRecord] = [

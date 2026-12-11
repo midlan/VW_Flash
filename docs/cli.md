@@ -39,6 +39,10 @@ Build the compressor:
 
 `cd lib/lzss && make`
 
+On Windows without a C compiler, build it with Zig from PyPI (no install needed beyond `uv`):
+
+`uv run --no-project --with ziglang python -m ziglang cc -O3 -target x86_64-windows-gnu lib/lzss/lzss.c -o lib/lzss/lzss.exe`
+
 Ensure you have a `can0` network up on Linux with SocketCAN - or, that you have the OpenPort J2534 DLL installed on Windows.
 
 Flash the Unlock Loader. **After this file is flashed, your car will not start or run - it will be in a Customer Bootloader in Sample Mode, ready to accept the next, unlocked flash file.**

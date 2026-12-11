@@ -264,6 +264,8 @@ class hsl_logger:
                 with open(self.PARAMFILE, "r") as parameterFile:
                     csvParams = csv.DictReader(parameterFile)
                     for param in csvParams:
+                        if str(param.get("Enabled", "TRUE")).strip().upper() == "FALSE":
+                            continue
                         self.logParams[pid_counter] = {}
                         self.logParams[pid_counter]["Name"] = param["Name"]
                         self.logParams[pid_counter]["Address"] = param["Address"]

@@ -139,4 +139,5 @@ cython_debug/
 
 # Built lzss binary on Unix/MacOS
 lib/lzss/lzss
+lib/lzss/lzss.pdb
 gui_config.json
